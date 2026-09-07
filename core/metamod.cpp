@@ -52,13 +52,13 @@ static void
 InitializeVSP();
 
 static void
-DoInitialPluginLoads();
+DoInitialPluginLoads(VdfLoadMode mode);
 
 static int
 LoadPluginsFromFile(const char *filepath, int &skipped);
 
 static int
-LoadVDFPluginsFromDir(const char *dir, int &skipped);
+LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode);
 
 struct game_dll_t
 {
@@ -145,7 +145,7 @@ static class ProviderCallbacks : public IMetamodSourceProviderCallbacks
 
 		if (g_bIsVspBridged && !were_plugins_loaded)
 		{
-			DoInitialPluginLoads();
+			DoInitialPluginLoads(VdfLoadMode::DeferredOnly);
 			g_PluginMngr.SetAllLoaded();
 			were_plugins_loaded = true;
 		}
@@ -167,7 +167,7 @@ static class ProviderCallbacks : public IMetamodSourceProviderCallbacks
 
 		if (g_bIsVspBridged && !were_plugins_loaded)
 		{
-			DoInitialPluginLoads();
+			DoInitialPluginLoads(VdfLoadMode::DeferredOnly);
 			g_PluginMngr.SetAllLoaded();
 			were_plugins_loaded = true;
 			in_first_level = true;
@@ -187,7 +187,7 @@ static class ProviderCallbacks : public IMetamodSourceProviderCallbacks
 				"%s/%s",
 				mod_path.c_str(),
 				provider->GetConVarString(mm_basedir));
-			mm_LoadPlugins(filepath, vdfpath);
+			mm_LoadPlugins(filepath, vdfpath, VdfLoadMode::All);
 		}
 		else
 		{
@@ -467,7 +467,7 @@ mm_LogMessage(const char *msg, ...)
 }
 
 static void
-DoInitialPluginLoads()
+DoInitialPluginLoads(VdfLoadMode mode)
 {
 	const char *pluginFile = provider->GetCommandLineValue("mm_pluginsfile", NULL);
 	const char *mmBaseDir = provider->GetCommandLineValue("mm_basedir", NULL);
@@ -492,7 +492,7 @@ DoInitialPluginLoads()
 
 	g_Metamod.PathFormat(filepath, sizeof(filepath), "%s/%s", mod_path.c_str(), pluginFile);
 	g_Metamod.PathFormat(vdfpath, sizeof(vdfpath), "%s/%s", mod_path.c_str(), mmBaseDir);
-	mm_LoadPlugins(filepath, vdfpath);
+	mm_LoadPlugins(filepath, vdfpath, mode);
 }
 
 void
@@ -535,8 +535,17 @@ mm_StartupMetamod(bool is_vsp_load)
 
 	if (!is_vsp_load)
 	{
-		DoInitialPluginLoads();
+		DoInitialPluginLoads(VdfLoadMode::All);
 		in_first_level = true;
+	}
+	else
+	{
+		/*
+		 * VSP normally defers all MetaMod plugins until GameInit. Allow
+		 * individual VDFs to opt into the earlier engine startup phase,
+		 * while deliberately leaving the initial load incomplete.
+		 */
+		DoInitialPluginLoads(VdfLoadMode::EarlyOnly);
 	}
 }
 
@@ -1195,13 +1204,26 @@ const char *MetamodSource::GetGameDLLInterfaceName() const
 }
 
 static bool
-ProcessVDF(const char *path, bool &skipped)
+ProcessVDF(const char *path, bool &skipped, VdfLoadMode mode)
 {
 	PluginId id;
 	bool already;
+	bool before_game_init;
 	char alias[32], file[255], full_path[255], error[255];
 
-	if (!provider->ProcessVDF(path, file, sizeof(file), alias, sizeof(alias)))
+	if (!provider->ProcessVDF(path,
+	                          file,
+	                          sizeof(file),
+	                          alias,
+	                          sizeof(alias),
+	                          before_game_init))
+	{
+		skipped = false;
+		return false;
+	}
+
+	if ((mode == VdfLoadMode::EarlyOnly && !before_game_init)
+		|| (mode == VdfLoadMode::DeferredOnly && before_game_init))
 	{
 		skipped = false;
 		return false;
@@ -1224,7 +1246,7 @@ ProcessVDF(const char *path, bool &skipped)
 }
 
 static int
-LoadVDFPluginsFromDir(const char *dir, int &skipped)
+LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 {
 	bool success, skip;
 	int total = 0;
@@ -1260,7 +1282,7 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped)
 	{
 		g_Metamod.PathFormat(path, sizeof(path), "%s\\%s", dir, fd.cFileName);
 		UTIL_Relatize(relpath, sizeof(relpath), mod_path.c_str(), path);
-		success = ProcessVDF(relpath, skip);
+		success = ProcessVDF(relpath, skip, mode);
 		if (skip)
 			skipped++;
 		else if (success)
@@ -1293,7 +1315,7 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped)
 		}
 		g_Metamod.PathFormat(path, sizeof(path), "%s/%s", dir, pEnt->d_name);
 		UTIL_Relatize(relpath, sizeof(relpath), mod_path.c_str(), path);
-		success = ProcessVDF(relpath, skip);
+		success = ProcessVDF(relpath, skip, mode);
 		if (skip)
 			skipped++;
 		else if (success)
@@ -1307,13 +1329,21 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped)
 }
 
 int
-mm_LoadPlugins(const char *filepath, const char *vdfpath)
+mm_LoadPlugins(const char *filepath, const char *vdfpath, VdfLoadMode mode)
 {
 	int total, skipped, fskipped, vskipped;
 	const char *s = "";
 
-	total = LoadPluginsFromFile(filepath, fskipped);
-	total += LoadVDFPluginsFromDir(vdfpath, vskipped);
+	if (mode == VdfLoadMode::EarlyOnly)
+	{
+		total = 0;
+		fskipped = 0;
+	}
+	else
+	{
+		total = LoadPluginsFromFile(filepath, fskipped);
+	}
+	total += LoadVDFPluginsFromDir(vdfpath, vskipped, mode);
 	skipped = fskipped + vskipped;
 
 	if (total == 0 || total > 1)

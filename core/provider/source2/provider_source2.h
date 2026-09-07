@@ -48,7 +48,12 @@ class Source2Provider : public BaseProvider
 public:
 	virtual void Notify_DLLInit_Pre(CreateInterfaceFn engineFactory, CreateInterfaceFn serverFactory) override;
 	virtual void Notify_DLLShutdown_Pre() override;
-	virtual bool ProcessVDF(const char* file, char path[], size_t path_len, char alias[], size_t alias_len) override;
+	virtual bool ProcessVDF(const char* file,
+	                        char path[],
+	                        size_t path_len,
+	                        char alias[],
+	                        size_t alias_len,
+	                        bool& before_game_init) override;
 	virtual int DetermineSourceEngine() override;
 	virtual const char* GetEngineDescription() const override;
 	virtual void GetGamePath(char* pszBuffer, int len) override;

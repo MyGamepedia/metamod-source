@@ -154,8 +154,15 @@ void SourceProvider::Notify_DLLShutdown_Pre()
 #endif
 }
 
-bool SourceProvider::ProcessVDF(const char* file, char path[], size_t path_len, char alias[], size_t alias_len)
+bool SourceProvider::ProcessVDF(const char* file,
+	                            char path[],
+	                            size_t path_len,
+	                            char alias[],
+	                            size_t alias_len,
+	                            bool& before_game_init)
 {
+	before_game_init = false;
+
 	if (baseFs == NULL)
 	{
 		return false;
@@ -199,6 +206,8 @@ bool SourceProvider::ProcessVDF(const char* file, char path[], size_t path_len, 
 	{
 		UTIL_Format(alias, alias_len, "");
 	}
+
+	before_game_init = pValues->GetInt("before_game_init", 0) != 0;
 
 	pValues->deleteThis();
 

@@ -162,7 +162,7 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 				g_Metamod.GetBaseDir(), 
 				g_Metamod.GetVDFDir());
 
-			mm_LoadPlugins(filepath, vdfpath);
+			mm_LoadPlugins(filepath, vdfpath, VdfLoadMode::All);
 
 			return true;
 		}

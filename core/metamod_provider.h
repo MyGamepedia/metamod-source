@@ -330,7 +330,12 @@ namespace SourceMM
 		 * @brief Processes a VDF plugin file.
 		 *
 		 */
-		virtual bool ProcessVDF(const char *file, char path[], size_t path_len, char alias[], size_t alias_len) =0;
+		virtual bool ProcessVDF(const char *file,
+		                        char path[],
+		                        size_t path_len,
+		                        char alias[],
+		                        size_t alias_len,
+		                        bool &before_game_init) =0;
 		
 		/**
 		 * @brief				Returns string that describes engine version.

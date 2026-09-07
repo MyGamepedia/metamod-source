@@ -110,8 +110,15 @@ mm_DetectGameInformation();
 int
 mm_LogMessage(const char *msg, ...);
 
+enum class VdfLoadMode
+{
+	All,
+	EarlyOnly,
+	DeferredOnly
+};
+
 int
-mm_LoadPlugins(const char *filepath, const char *vdfpath);
+mm_LoadPlugins(const char *filepath, const char *vdfpath, VdfLoadMode mode = VdfLoadMode::All);
 
 void
 mm_InitializeForLoad();

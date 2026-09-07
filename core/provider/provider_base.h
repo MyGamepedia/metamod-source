@@ -59,7 +59,12 @@ public: // Must implement
 	virtual const char *GetEngineDescription() const override = 0;
 	virtual void GetGamePath(char *pszBuffer, int len) override = 0;
 	virtual const char *GetGameDescription() override = 0;
-	virtual bool ProcessVDF(const char* file, char path[], size_t path_len, char alias[], size_t alias_len) override = 0;
+	virtual bool ProcessVDF(const char* file,
+	                        char path[],
+	                        size_t path_len,
+	                        char alias[],
+	                        size_t alias_len,
+	                        bool& before_game_init) override = 0;
 	virtual const char* GetCommandLineValue(const char* key, const char* defval) override = 0;
 	virtual void ConsolePrint(const char* msg) override = 0;
 	virtual void ClientConsolePrint(MMSPlayer_t player, const char* msg) override = 0;
