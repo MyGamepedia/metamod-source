@@ -23,6 +23,7 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <sys/stat.h>
 
@@ -1251,7 +1252,6 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 	bool success, skip;
 	int total = 0;
 	char path[MAX_PATH];
-	char relpath[MAX_PATH * 2];
 
 	skipped = 0;
 
@@ -1281,8 +1281,8 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 	do
 	{
 		g_Metamod.PathFormat(path, sizeof(path), "%s\\%s", dir, fd.cFileName);
-		UTIL_Relatize(relpath, sizeof(relpath), mod_path.c_str(), path);
-		success = ProcessVDF(relpath, skip, mode);
+		/* Read the descriptor we found, without searching other game paths. */
+		success = ProcessVDF(path, skip, mode);
 		if (skip)
 			skipped++;
 		else if (success)
@@ -1314,8 +1314,8 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 			continue;
 		}
 		g_Metamod.PathFormat(path, sizeof(path), "%s/%s", dir, pEnt->d_name);
-		UTIL_Relatize(relpath, sizeof(relpath), mod_path.c_str(), path);
-		success = ProcessVDF(relpath, skip, mode);
+		/* Read the descriptor we found, without searching other game paths. */
+		success = ProcessVDF(path, skip, mode);
 		if (skip)
 			skipped++;
 		else if (success)
