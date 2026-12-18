@@ -119,6 +119,7 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 			CONMSG("GameDLL Information\n");
 			CONMSG("  Description: %s\n", provider->GetGameDescription());
 			CONMSG("  Mod Path: %s\n", g_Metamod.GetBaseDir());
+			CONMSG("  MetaMod Root: %s\n", g_Metamod.GetRuntimeDir());
 			CONMSG("  DLL Path: %s\n", g_Metamod.GetGameBinaryPath());
 			CONMSG("  Interface: %s\n", g_Metamod.GetGameDLLInterfaceName());
 			CONMSG("  Engine: %s\n", provider->GetEngineDescription());
@@ -150,19 +151,7 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 		}
 		else if (strcmp(command, "refresh") == 0)
 		{
-			char filepath[PATH_SIZE], vdfpath[PATH_SIZE];
-			g_Metamod.PathFormat(filepath,
-				sizeof(filepath),
-				"%s/%s",
-				g_Metamod.GetBaseDir(), 
-				g_Metamod.GetPluginsFile());
-			g_Metamod.PathFormat(vdfpath,
-				sizeof(vdfpath),
-				"%s/%s",
-				g_Metamod.GetBaseDir(), 
-				g_Metamod.GetVDFDir());
-
-			mm_LoadPlugins(filepath, vdfpath, VdfLoadMode::All);
+			mm_LoadPlugins(VdfLoadMode::All);
 
 			return true;
 		}
@@ -406,7 +395,7 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 			if (args >= 2)
 			{
 				const char *file = info->GetArg(2);
-				char full_path[255];
+				char full_path[PATH_SIZE];
 
 				const char *alias = g_PluginMngr.LookupAlias(file);
 				if (alias)
@@ -414,7 +403,8 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 					file = alias;
 				}
 
-				g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path));
+				if (!g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path)))
+					return true;
 
 				char error[255]={0};
 				bool already;
@@ -515,7 +505,7 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 
 				if (id == 0 && isalpha(file[0]))
 				{
-					char full_path[255];
+					char full_path[PATH_SIZE];
 					const char *alias = g_PluginMngr.LookupAlias(file);
 
 					if (alias)
@@ -523,7 +513,8 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 						file = alias;
 					}
 
-					g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path));
+					if (!g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path)))
+						return true;
 
 					List<CPluginManager::CPlugin *>::iterator iter, end;
 					CPluginManager::CPlugin *pl;
@@ -532,7 +523,7 @@ bool Command_Meta(IMetamodSourceCommandInfo *info)
 					for (; iter!=end; iter++)
 					{
 						pl = (*iter);
-						if (strcmp(pl->m_File.c_str(), full_path) == 0)
+						if (UTIL_PathCmp(pl->m_File.c_str(), full_path))
 						{
 							id = pl->m_Id;
 							break;

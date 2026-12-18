@@ -52,14 +52,11 @@ using namespace SourceHook::Impl;
 static void
 InitializeVSP();
 
-static void
-DoInitialPluginLoads(VdfLoadMode mode);
+static int
+LoadPluginsFromFile(const char *root, const char *filepath, int &skipped);
 
 static int
-LoadPluginsFromFile(const char *filepath, int &skipped);
-
-static int
-LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode);
+LoadVDFPluginsFromDir(const char *root, const char *dir, int &skipped, VdfLoadMode mode);
 
 struct game_dll_t
 {
@@ -67,6 +64,7 @@ struct game_dll_t
 };
 
 static String mod_path;
+static String runtime_path;
 static String metamod_path;
 static String full_bin_path;
 static int vsp_version = 0;
@@ -146,7 +144,7 @@ static class ProviderCallbacks : public IMetamodSourceProviderCallbacks
 
 		if (g_bIsVspBridged && !were_plugins_loaded)
 		{
-			DoInitialPluginLoads(VdfLoadMode::DeferredOnly);
+			mm_LoadPlugins(VdfLoadMode::DeferredOnly, true);
 			g_PluginMngr.SetAllLoaded();
 			were_plugins_loaded = true;
 		}
@@ -168,7 +166,7 @@ static class ProviderCallbacks : public IMetamodSourceProviderCallbacks
 
 		if (g_bIsVspBridged && !were_plugins_loaded)
 		{
-			DoInitialPluginLoads(VdfLoadMode::DeferredOnly);
+			mm_LoadPlugins(VdfLoadMode::DeferredOnly, true);
 			g_PluginMngr.SetAllLoaded();
 			were_plugins_loaded = true;
 			in_first_level = true;
@@ -176,19 +174,7 @@ static class ProviderCallbacks : public IMetamodSourceProviderCallbacks
 
 		if (!in_first_level)
 		{
-			char filepath[PATH_SIZE], vdfpath[PATH_SIZE];
-
-			g_Metamod.PathFormat(filepath,
-				sizeof(filepath),
-				"%s/%s",
-				mod_path.c_str(),
-				provider->GetConVarString(mm_pluginsfile));
-			g_Metamod.PathFormat(vdfpath,
-				sizeof(vdfpath),
-				"%s/%s",
-				mod_path.c_str(),
-				provider->GetConVarString(mm_basedir));
-			mm_LoadPlugins(filepath, vdfpath, VdfLoadMode::All);
+			mm_LoadPlugins(VdfLoadMode::All);
 		}
 		else
 		{
@@ -234,9 +220,33 @@ mm_DetectGameInformation()
 	provider->GetGamePath(game_path, sizeof(game_path));
 
 	mod_path.assign(game_path);
+	runtime_path.assign(game_path);
 
 	engine_build = provider->DetermineSourceEngine();
 
+	// Xenbase: the BMS backend lives under the package, while GetBaseDir()
+	// and the GameDLL factory must still describe the running mod.
+	if (engine_build != SOURCE_ENGINE_BMS)
+		return true;
+
+	char module[PATH_SIZE];
+	if (!GetFileOfAddress(&g_Metamod, module, sizeof(module)))
+		return false;
+
+	// Preserve mod-relative configuration for non-standard installations.
+	static const char suffix[] = PATH_SEP_STR "addons" PATH_SEP_STR "metamod" PATH_SEP_STR "bin";
+	char *filename = strrchr(module, PATH_SEP_CHAR);
+	if (!filename || size_t(filename - module) < sizeof(suffix))
+		return true;
+
+	*filename = '\0';
+	char *tail = filename - (sizeof(suffix) - 1);
+	if (UTIL_PathCmp(tail, suffix))
+	{
+		*tail = '\0';
+		if (!UTIL_PathCmp(module, game_path))
+			runtime_path.assign(module);
+	}
 	return true;
 }
 
@@ -246,12 +256,60 @@ ServerFactory(const char *iface, int *ret)
 	IFACE_MACRO(gamedll_info.factory, GameDLL);
 }
 
+// INI and VDF entries bind to the package that supplied the descriptor.
+// In a split installation aliases retain that binding across console commands.
+static bool
+LoadConfiguredPlugin(const char *root, const char *file, const char *alias, bool &skipped)
+{
+	char full_path[PATH_SIZE], error[255];
+	skipped = false;
+	if (!g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path), root))
+		return false;
+
+	bool split = !UTIL_PathCmp(runtime_path.c_str(), mod_path.c_str());
+	if (split && UTIL_PathCmp(root, mod_path.c_str()))
+	{
+		// A left-over local sourcemod.vdf must not start a second core.
+		// Apply the same precedence to any duplicate path or alias.
+		char shared[PATH_SIZE];
+		const char *binding = alias && alias[0] ? g_PluginMngr.LookupAlias(alias) : nullptr;
+		bool resolved = g_Metamod.GetFullPluginPath(file, shared, sizeof(shared), runtime_path.c_str());
+		for (PluginIter iter = g_PluginMngr._begin(); iter != g_PluginMngr._end(); ++iter)
+		{
+			const char *loaded = (*iter)->m_File.c_str();
+			if ((*iter)->m_Status < Pl_Paused || UTIL_PathCmp(loaded, full_path))
+				continue;
+
+			if ((resolved && UTIL_PathCmp(loaded, shared)) || (binding && UTIL_PathCmp(loaded, binding)))
+			{
+				// A second descriptor adds no plugin to the refresh statistics.
+				if (alias && alias[0] && !binding)
+					g_PluginMngr.SetAlias(alias, loaded);
+				mm_LogMessage("[META] Skipping %s (already provided by %s)", full_path, loaded);
+				return false;
+			}
+		}
+	}
+
+	if (alias && alias[0])
+		g_PluginMngr.SetAlias(alias, split ? full_path : file);
+
+	PluginId id = g_PluginMngr.Load(full_path, Pl_File, skipped, error, sizeof(error));
+	CPluginManager::CPlugin *plugin = g_PluginMngr.FindById(id);
+	if (id < Pl_MinId || !plugin || plugin->m_Status < Pl_Paused)
+	{
+		mm_LogMessage("[META] Failed to load plugin %s: %s", full_path, error);
+		return false;
+	}
+
+	return true;
+}
+
 static int
-LoadPluginsFromFile(const char *filepath, int &skipped)
+LoadPluginsFromFile(const char *root, const char *filepath, int &skipped)
 {
 	FILE *fp;
 	int total = 0;
-	PluginId id;
 	bool already;
 
 	skipped = 0;
@@ -262,11 +320,24 @@ LoadPluginsFromFile(const char *filepath, int &skipped)
 		return 0;
 	}
 
-	char buffer[255], error[255], full_path[PATH_SIZE];
+	char buffer[PATH_SIZE + 64];
 	const char *file;
 	size_t length;
 	while (!feof(fp) && fgets(buffer, sizeof(buffer), fp) != NULL)
 	{
+		if (!strchr(buffer, '\n') && !feof(fp))
+		{
+			// Never interpret the continuation of a truncated path as another DLL.
+			int ch;
+			do
+			{
+				ch = fgetc(fp);
+			} while (ch != '\n' && ch != EOF);
+			mm_LogMessage("[META] Ignoring oversized entry in %s", filepath);
+			continue;
+		}
+
+		const char *alias = nullptr;
 		UTIL_TrimLeft(buffer);
 		UTIL_TrimRight(buffer);
 
@@ -313,7 +384,7 @@ LoadPluginsFromFile(const char *filepath, int &skipped)
 					UTIL_TrimRight(cptr);
 					if (*cptr && isalpha(*cptr))
 					{
-						g_PluginMngr.SetAlias(buffer, cptr);
+						alias = buffer;
 						file = cptr;
 					}
 					break;
@@ -326,14 +397,7 @@ LoadPluginsFromFile(const char *filepath, int &skipped)
 			continue;
 		}
 
-		g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path));
-
-		id = g_PluginMngr.Load(full_path, Pl_File, already, error, sizeof(error));
-		if (id < Pl_MinId || g_PluginMngr.FindById(id)->m_Status < Pl_Paused)
-		{
-			mm_LogMessage("[META] Failed to load plugin %s.  %s", buffer, error);
-		}
-		else
+		if (LoadConfiguredPlugin(root, file, alias, already))
 		{
 			if (already)
 				skipped++;
@@ -467,11 +531,11 @@ mm_LogMessage(const char *msg, ...)
 	return ret;
 }
 
-static void
-DoInitialPluginLoads(VdfLoadMode mode)
+void
+mm_LoadPlugins(VdfLoadMode mode, bool initial)
 {
-	const char *pluginFile = provider->GetCommandLineValue("mm_pluginsfile", NULL);
-	const char *mmBaseDir = provider->GetCommandLineValue("mm_basedir", NULL);
+	const char *pluginFile = initial ? provider->GetCommandLineValue("mm_pluginsfile", NULL) : nullptr;
+	const char *mmBaseDir = initial ? provider->GetCommandLineValue("mm_basedir", NULL) : nullptr;
 	if (!pluginFile) 
 	{
 		pluginFile = provider->GetConVarString(mm_pluginsfile);
@@ -489,11 +553,40 @@ DoInitialPluginLoads(VdfLoadMode mode)
 		}
 	}
 
-	char filepath[PATH_SIZE], vdfpath[PATH_SIZE];
+	const char *roots[] = { runtime_path.c_str(), mod_path.c_str() };
+	int count = UTIL_PathCmp(roots[0], roots[1]) ? 1 : 2;
+	int total = 0, skipped = 0;
+	for (int i = 0; i < count; i++)
+	{
+		char path[PATH_SIZE];
+		int already = 0;
+		if (mode != VdfLoadMode::EarlyOnly)
+		{
+			if (strlen(roots[i]) + 1 + strlen(pluginFile) < sizeof(path))
+			{
+				g_Metamod.PathFormat(path, sizeof(path), "%s/%s", roots[i], pluginFile);
+				total += LoadPluginsFromFile(roots[i], path, already);
+				skipped += already;
+			}
+			else
+				mm_LogMessage("[META] Plugin list path too long: %s/%s", roots[i], pluginFile);
+		}
 
-	g_Metamod.PathFormat(filepath, sizeof(filepath), "%s/%s", mod_path.c_str(), pluginFile);
-	g_Metamod.PathFormat(vdfpath, sizeof(vdfpath), "%s/%s", mod_path.c_str(), mmBaseDir);
-	mm_LoadPlugins(filepath, vdfpath, mode);
+		if (strlen(roots[i]) + 1 + strlen(mmBaseDir) >= sizeof(path))
+		{
+			mm_LogMessage("[META] Plugin directory path too long: %s/%s", roots[i], mmBaseDir);
+			continue;
+		}
+		g_Metamod.PathFormat(path, sizeof(path), "%s/%s", roots[i], mmBaseDir);
+		total += LoadVDFPluginsFromDir(roots[i], path, already, mode);
+		skipped += already;
+	}
+
+	const char *suffix = total == 1 ? "" : "s";
+	if (skipped)
+		mm_LogMessage("[META] Loaded %d plugin%s (%d already loaded)", total, suffix, skipped);
+	else
+		mm_LogMessage("[META] Loaded %d plugin%s.", total, suffix);
 }
 
 void
@@ -536,7 +629,7 @@ mm_StartupMetamod(bool is_vsp_load)
 
 	if (!is_vsp_load)
 	{
-		DoInitialPluginLoads(VdfLoadMode::All);
+		mm_LoadPlugins(VdfLoadMode::All, true);
 		in_first_level = true;
 	}
 	else
@@ -546,7 +639,7 @@ mm_StartupMetamod(bool is_vsp_load)
 		 * individual VDFs to opt into the earlier engine startup phase,
 		 * while deliberately leaving the initial load incomplete.
 		 */
-		DoInitialPluginLoads(VdfLoadMode::EarlyOnly);
+		mm_LoadPlugins(VdfLoadMode::EarlyOnly, true);
 	}
 }
 
@@ -917,14 +1010,9 @@ const char *MetamodSource::GetGameBinaryPath()
 	return full_bin_path.c_str();
 }
 
-const char *MetamodSource::GetPluginsFile()
+const char *MetamodSource::GetRuntimeDir() const
 {
-	return provider->GetConVarString(mm_pluginsfile);
-}
-
-const char *MetamodSource::GetVDFDir()
-{
-	return provider->GetConVarString(mm_basedir);
+	return runtime_path.c_str();
 }
 
 bool MetamodSource::RegisterConCommandBase(ISmmPlugin *plugin, ConCommandBase *pCommand)
@@ -1143,15 +1231,33 @@ void MetamodSource::SetVSPListener(const char *path)
 	metamod_path.assign(path);
 }
 
-size_t MetamodSource::GetFullPluginPath(const char *plugin, char *buffer, size_t len)
+bool MetamodSource::GetFullPluginPath(const char *plugin, char *buffer, size_t len, const char *root)
 {
 	const char *pext, *ext;
-	size_t num;
 
-	/* First find if it's an absolute path or not... */
-	if (plugin[0] == '/' || strncmp(&(plugin[1]), ":\\", 2) == 0)
+	if (!plugin || !*plugin)
+		return false;
+
+	if (_IsPathSepChar(plugin[0]) || (plugin[1] == ':' && _IsPathSepChar(plugin[2])))
 	{
-		return UTIL_Format(buffer, len, plugin);
+		if (strlen(plugin) >= len)
+		{
+			mm_LogMessage("[META] Plugin path too long: %s", plugin);
+			return false;
+		}
+		PathFormat(buffer, len, "%s", plugin);
+		return true;
+	}
+
+	// Console paths have no descriptor. Try the shared installation first.
+	if (!root)
+	{
+		struct stat info;
+		if (!UTIL_PathCmp(runtime_path.c_str(), mod_path.c_str())
+			&& GetFullPluginPath(plugin, buffer, len, runtime_path.c_str())
+			&& stat(buffer, &info) == 0)
+			return true;
+		root = mod_path.c_str();
 	}
 
 	/* Attempt to find a file extension */
@@ -1185,18 +1291,23 @@ size_t MetamodSource::GetFullPluginPath(const char *plugin, char *buffer, size_t
 	}
 
 	/* Format the new path */
-	num = PathFormat(buffer, len, "%s/%s%s", mod_path.c_str(), plugin, ext);
+	if (strlen(root) + 1 + strlen(plugin) + strlen(ext) >= len)
+	{
+		mm_LogMessage("[META] Plugin path too long: %s/%s%s", root, plugin, ext);
+		return false;
+	}
+	PathFormat(buffer, len, "%s/%s%s", root, plugin, ext);
 
 	/* If path was passed without extension and it doesn't exist with "<suffix>.<ext>" try ".<ext>" */
 #if defined(WIN64) || defined (_WIN64) || defined(__linux__) || defined(__x86_64__)
 	struct stat s;
 	if (!pext && stat(buffer, &s) != 0)
 	{
-		num = PathFormat(buffer, len, "%s/%s" BINARY_EXT, mod_path.c_str(), plugin);
+		PathFormat(buffer, len, "%s/%s" BINARY_EXT, root, plugin);
 	}
 #endif
 
-	return num;
+	return true;
 }
 
 const char *MetamodSource::GetGameDLLInterfaceName() const
@@ -1205,12 +1316,10 @@ const char *MetamodSource::GetGameDLLInterfaceName() const
 }
 
 static bool
-ProcessVDF(const char *path, bool &skipped, VdfLoadMode mode)
+ProcessVDF(const char *root, const char *path, bool &skipped, VdfLoadMode mode)
 {
-	PluginId id;
-	bool already;
 	bool before_game_init;
-	char alias[32], file[255], full_path[255], error[255];
+	char alias[32], file[PATH_SIZE];
 
 	if (!provider->ProcessVDF(path,
 	                          file,
@@ -1230,28 +1339,15 @@ ProcessVDF(const char *path, bool &skipped, VdfLoadMode mode)
 		return false;
 	}
 
-	if (alias[0] != '\0')
-		g_PluginMngr.SetAlias(alias, file);
-
-	g_Metamod.GetFullPluginPath(file, full_path, sizeof(full_path));
-
-	id = g_PluginMngr.Load(full_path, Pl_File, already, error, sizeof(error));
-	skipped = already;
-	if (id < Pl_MinId || g_PluginMngr.FindById(id)->m_Status < Pl_Paused)
-	{
-		mm_LogMessage("[META] Failed to load plugin %s: %s", file, error);
-		return false;
-	}
-
-	return true;
+	return LoadConfiguredPlugin(root, file, alias, skipped);
 }
 
 static int
-LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
+LoadVDFPluginsFromDir(const char *root, const char *dir, int &skipped, VdfLoadMode mode)
 {
 	bool success, skip;
 	int total = 0;
-	char path[MAX_PATH];
+	char path[PATH_SIZE];
 
 	skipped = 0;
 
@@ -1260,11 +1356,16 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 	WIN32_FIND_DATA fd;
 	char error[255];
 
+	if (strlen(dir) + sizeof("\\*.vdf") > sizeof(path))
+	{
+		mm_LogMessage("[META] VDF search path too long: %s", dir);
+		return 0;
+	}
 	g_Metamod.PathFormat(path, sizeof(path), "%s\\*.vdf", dir);
 	if ((hFind = FindFirstFile(path, &fd)) == INVALID_HANDLE_VALUE)
 	{
 		DWORD dw = GetLastError();
-		if (dw == ERROR_FILE_NOT_FOUND)
+		if (dw == ERROR_FILE_NOT_FOUND || dw == ERROR_PATH_NOT_FOUND)
 			return 0;
 
 		FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -1280,9 +1381,16 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 
 	do
 	{
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		if (strlen(dir) + 1 + strlen(fd.cFileName) >= sizeof(path))
+		{
+			mm_LogMessage("[META] VDF path too long: %s/%s", dir, fd.cFileName);
+			continue;
+		}
 		g_Metamod.PathFormat(path, sizeof(path), "%s\\%s", dir, fd.cFileName);
 		/* Read the descriptor we found, without searching other game paths. */
-		success = ProcessVDF(path, skip, mode);
+		success = ProcessVDF(root, path, skip, mode);
 		if (skip)
 			skipped++;
 		else if (success)
@@ -1297,6 +1405,8 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 
 	if ((pDir = opendir(dir)) == NULL)
 	{
+		if (errno == ENOENT)
+			return 0;
 		mm_LogMessage("[META] Could not open folder \"%s\" (%s)", dir, strerror(errno));
 		return 0;
 	}
@@ -1313,9 +1423,14 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 		{
 			continue;
 		}
+		if (strlen(dir) + 1 + strlen(pEnt->d_name) >= sizeof(path))
+		{
+			mm_LogMessage("[META] VDF path too long: %s/%s", dir, pEnt->d_name);
+			continue;
+		}
 		g_Metamod.PathFormat(path, sizeof(path), "%s/%s", dir, pEnt->d_name);
 		/* Read the descriptor we found, without searching other game paths. */
-		success = ProcessVDF(path, skip, mode);
+		success = ProcessVDF(root, path, skip, mode);
 		if (skip)
 			skipped++;
 		else if (success)
@@ -1324,35 +1439,6 @@ LoadVDFPluginsFromDir(const char *dir, int &skipped, VdfLoadMode mode)
 
 	closedir(pDir);
 #endif
-
-	return total;
-}
-
-int
-mm_LoadPlugins(const char *filepath, const char *vdfpath, VdfLoadMode mode)
-{
-	int total, skipped, fskipped, vskipped;
-	const char *s = "";
-
-	if (mode == VdfLoadMode::EarlyOnly)
-	{
-		total = 0;
-		fskipped = 0;
-	}
-	else
-	{
-		total = LoadPluginsFromFile(filepath, fskipped);
-	}
-	total += LoadVDFPluginsFromDir(vdfpath, vskipped, mode);
-	skipped = fskipped + vskipped;
-
-	if (total == 0 || total > 1)
-		s = "s";
-
-	if (skipped)
-		mm_LogMessage("[META] Loaded %d plugin%s (%d already loaded)", total, s, skipped);
-	else
-		mm_LogMessage("[META] Loaded %d plugin%s.", total, s);
 
 	return total;
 }

@@ -190,8 +190,10 @@ bool SourceProvider::ProcessVDF(const char* file,
 		return false;
 	}
 
-	if ((plugin_file = pValues->GetString("file", NULL)) == NULL)
+	plugin_file = pValues->GetString("file", NULL);
+	if (!plugin_file || !plugin_file[0] || strlen(plugin_file) >= path_len)
 	{
+		mm_LogMessage("[META] Missing or oversized plugin path in %s", file);
 		pValues->deleteThis();
 		return false;
 	}

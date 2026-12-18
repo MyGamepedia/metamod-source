@@ -93,15 +93,14 @@ public:
 	META_RES GetLastMetaReturn();
 	bool IsLoadedAsGameDLL();
 	const char *GetGameBinaryPath();
-	const char *GetPluginsFile();
-	const char *GetVDFDir();
+	const char *GetRuntimeDir() const;
 	void UnregisterConCommand(PluginId id, ProviderConCommand *pCommand);
 	void UnregisterConVar(PluginId id, ProviderConVar *pVar);
 	void NotifyVSPListening(IServerPluginCallbacks *callbacks, int version);
 	const char* GetGameDLLInterfaceName() const;
 	void SetGameDLLInfo(CreateInterfaceFn serverFactory, const char *pGameDllIfaceName, int version, bool loaded);
 	void SetVSPListener(const char *path);
-	size_t GetFullPluginPath(const char *plugin, char *buffer, size_t len);
+	bool GetFullPluginPath(const char *plugin, char *buffer, size_t len, const char *root = nullptr);
 };
 
 bool
@@ -117,8 +116,8 @@ enum class VdfLoadMode
 	DeferredOnly
 };
 
-int
-mm_LoadPlugins(const char *filepath, const char *vdfpath, VdfLoadMode mode = VdfLoadMode::All);
+void
+mm_LoadPlugins(VdfLoadMode mode, bool initial = false);
 
 void
 mm_InitializeForLoad();

@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <cstdint>
 #include <cstdlib>
 
@@ -44,6 +45,34 @@ static HMODULE mm_library = NULL;
 static char mm_fatal_logfile[PLATFORM_MAX_PATH] = "metamod-fatal.log";
 MetamodBackend mm_backend = MMBackend_UNKNOWN;
 
+// Xenbase: fatal errors can occur before the bridge knows the game directory.
+// The launcher lives directly under the mod's addons folder. Never write
+// diagnostics next to shared Workshop binaries when it is present.
+static FILE *
+OpenFatalLog()
+{
+#if defined _WIN32
+	HMODULE launcher = GetModuleHandleW(L"mmlauncher.dll");
+	if (launcher)
+	{
+		wchar_t path[PLATFORM_MAX_PATH * 2];
+		const wchar_t suffix[] = L"\\addons\\mmlauncher.dll";
+		DWORD length = GetModuleFileNameW(launcher, path, _countof(path));
+		if (length >= _countof(path) || length < _countof(suffix))
+			return nullptr;
+
+		wchar_t *tail = path + length - (_countof(suffix) - 1);
+		if (_wcsicmp(tail, suffix) != 0)
+			return nullptr;
+
+		wcscpy_s(tail, _countof(suffix), L"\\metamod-fatal.log");
+		return _wfopen(path, L"at");
+	}
+#endif
+	FILE *fp = fopen(mm_fatal_logfile, "at");
+	return fp ? fp : fopen("metamod-fatal.log", "at");
+}
+
 extern void
 mm_LogFatal(const char *message, ...)
 {
@@ -58,8 +87,8 @@ mm_LogFatal(const char *message, ...)
 	va_end(ap);
 	printf("\n");
 
-	fp = fopen(mm_fatal_logfile, "at");
-	if (!fp && (fp = fopen("metamod-fatal.log", "at")) == NULL)
+	fp = OpenFatalLog();
+	if (!fp)
 		return;
 
 	t = time(NULL);

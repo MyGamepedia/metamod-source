@@ -486,7 +486,7 @@ CPluginManager::CPlugin *CPluginManager::_Load(const char *file, PluginId source
 				}
 
 				/* Build path information */
-				char file_path[256];
+				char file_path[PATH_SIZE];
 				size_t len = g_Metamod.PathFormat(file_path, sizeof(file_path), "%s", file);
 
 				for (size_t i = len - 1; i < len; i--)
